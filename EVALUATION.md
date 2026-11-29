@@ -14,7 +14,7 @@ Every number below comes from a script you can run; the file that holds it is li
 
 ```powershell
 python -m venv .venv; .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m pytest tests -q              # 13 tests: leakage, schema validation, API, web page
+.venv\Scripts\python -m pytest tests -q              # 14 tests: leakage, schema validation, API, explanations, web page
 .venv\Scripts\python -m src.missingness_tests        # Little's MCAR, Cramér's V, MNAR check      (~1 min)
 .venv\Scripts\python -m src.robustness_audit         # CIs, slices, ablation, stress, hold-out    (~1 min)
 .venv\Scripts\python -m src.benchmark_api            # live latency (p50/p95/p99) and monthly cost
@@ -149,7 +149,8 @@ Also covered:
 | Runnable README, pinned environment | [README.md](README.md) §3 and §6; `requirements.txt` and `api/requirements.txt` pin exact versions (Python 3.14) |
 | Seeds and determinism | `SEED = 0` for tuning, models, bootstrap and permutations; repeated audit runs are byte-identical |
 | Container | [Dockerfile](Dockerfile): `python:3.14-slim`, **non-root user**, whitelist [.dockerignore](.dockerignore) (only the API, the model and the 4 source files it imports) |
-| Live endpoint | Azure Container Apps, South Africa North; 0.5 vCPU / 1 GiB, scales 0 → 1. Version 1.2.0 |
+| Live endpoint | Azure Container Apps, South Africa North; 0.5 vCPU / 1 GiB, scales 0 → 1. Version 1.3.0 |
+| Explainability | `/explain/{county}` traces one decision: raw inputs → pipeline features → model score → calibrated → prior-shifted → threshold, plus the drivers (probability change when an input group is set to the county's normal for the month). `/history/{county}` (`?fmt=csv`) returns the county's 2017–2026 data stream with the out-of-sample forecast made at each date. The website's **Why this forecast?** section draws both. A test checks the explanation reproduces the served probability exactly |
 | Schema checks | Pydantic models in [api/main.py](api/main.py) check ranges (`obs_frac` 0–1, `month` 1–12, threshold > 0), require fields, check types and cap a batch at 1–500 rows. `tests/test_api.py::test_schema_rejects_bad_input` checks that bad input returns 422 |
 | Latency and cost | [latency_cost.json](phase3_modeling/deployment/latency_cost.json): see the table below |
 | Logging | One JSON log line per request (method, path, status, ms) goes to Azure Log Analytics. Every response carries an `X-Process-Time-ms` header |

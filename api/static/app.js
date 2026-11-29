@@ -127,6 +127,7 @@
     [prev, selected].forEach((c) => c && layersByCode[c] && layersByCode[c].setStyle(styleFor(c)));
     document.querySelectorAll("#county-list li").forEach((li) => li.classList.toggle("selected", li.dataset.code === selected));
     if (!selected) return;
+    loadExplain(selected);
     const lyr = layersByCode[selected];
     if (lyr) {
       lyr.bringToFront();
@@ -207,6 +208,226 @@
     }
   }
 
+  /* ---------- why this forecast? ---------- */
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs, parent) => {
+    const e = document.createElementNS(SVGNS, tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => e.setAttribute(k, v));
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  // history columns: issue_date, split, water_frac, water_frac_days, rain_36d_mm, y_flood_2_4wk, p_forecast
+  const H = { date: 0, water: 2, age: 3, rain: 4, y: 5, p: 6 };
+  const histCache = {};
+  let explainCode = null, explainData = null, rangeN = 90, guides = [];
+  const fmtPct = (v, d) => v == null ? "–" : `${(100 * v).toFixed(d == null ? 0 : d)}%`;
+  const fmtWater = (v) => v == null ? "not imaged" : `${(100 * v) < 0.1 ? (100 * v).toFixed(2) : (100 * v).toFixed(1)}%`;
+
+  function flowItem(k, v, d, cls) {
+    const li = el("li", cls || "");
+    li.append(el("span", "f-k", k), el("span", "f-v", v), el("span", "f-d", d));
+    return li;
+  }
+
+  function renderExplain(e) {
+    const thr = e.derived_features.county_flood_threshold_water_frac;
+    const v = $("explain-verdict");
+    v.textContent = "";
+    v.append(`${e.county}, ${e.state}: `, el("b", null, pct(e.probability)),
+      ` chance of being above the county's flood line on ${fmtDate(e.forecast_window_start)}–${fmtDate(e.forecast_window_end, { year: true })}. `);
+    v.appendChild(el("span", e.alert ? "pill" : "", e.alert ? "▲ ALERT" : "No alert"));
+    const month = MONTH_NAMES[Number(e.issue_date.slice(5, 7)) - 1];
+    $("explain-normal").textContent = `In a normal ${month} for this county, the model would say ${pct(e.probability_if_conditions_were_normal)}. ` +
+      `Data quality: ${e.data_quality}.`;
+    $("explain-download").href = `/history/${e.county_pcode}?fmt=csv`;
+
+    const d = e.derived_features, s = Object.fromEntries(e.decision_steps.map((x) => [x.step, x.value]));
+    const flow = $("explain-flow");
+    flow.textContent = "";
+    const ratio = d.water_ratio_to_threshold;
+    flow.append(
+      flowItem("1 · Satellite measured", fmtWater(d.water_frac_used),
+        `of floodable land under water on ${fmtDate(e.issue_date, { year: true })}. County flood line: ${fmtWater(thr)}, so ${ratio == null ? "–" : ratio.toFixed(1)}× the line. ` +
+        `Radar data ${e.inputs.water_frac_days ?? "–"} days old; rain in the last 36 days ${Math.round(e.inputs.rain_36d_mm)} mm.`),
+      flowItem("2 · Model score", s["model score"].toFixed(2), "200 gradient-boosted trees read the 26 features built from these inputs."),
+      flowItem("3 · Calibrated", pct(s["calibrated probability"]), "Platt scaling turns the score into a probability that matches how often such scores came true."),
+      flowItem("4 · Adjusted to today", pct(s["adjusted to the current flood rate"]),
+        `The recent national flood rate is ${pct(e.flood_rates.recent_national)}, against ${pct(e.flood_rates.when_calibrated)} when calibrated, so the probability is raised accordingly.`),
+      flowItem("5 · Decision", e.alert ? "ALERT" : "No alert", `Alert when the probability is at least ${pct(e.decision_threshold)} (chosen on validation data: best Macro-F1 with at most 15% false alarms).`,
+        "final" + (e.alert ? " alert" : "")));
+
+    const box = $("explain-drivers");
+    box.textContent = "";
+    const maxAbs = Math.max(10, ...e.drivers.map((x) => Math.abs(x.change_pct_points)));
+    e.drivers.forEach((x) => {
+      const row = el("div", "drv"), track = el("div", "drv-track"), bar = el("i", "drv-bar");
+      const w = 50 * Math.abs(x.change_pct_points) / maxAbs;
+      bar.style.width = `${w}%`;
+      bar.style.left = x.change_pct_points >= 0 ? "50%" : `${50 - w}%`;
+      bar.style.background = x.change_pct_points >= 0 ? css("--critical") : css("--accent");
+      bar.title = `${x.driver}: ${x.change_pct_points > 0 ? "+" : ""}${x.change_pct_points} percentage points`;
+      track.appendChild(bar);
+      row.append(el("span", null, x.driver), track, el("span", "drv-val", `${x.change_pct_points > 0 ? "+" : ""}${x.change_pct_points} pts`));
+      box.appendChild(row);
+    });
+    const legend = el("div", "hint", "Red: raises the flood probability. Blue: lowers it.");
+    box.appendChild(legend);
+  }
+
+  /* three stacked time-series charts on one time axis, with a shared hover */
+  function frame(container, rows, title, yMax, yFmt, h) {
+    container.textContent = "";
+    const W = Math.max(320, container.clientWidth || 700), pad = { l: 52, r: 16, t: 26, b: 22 };
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${h}`, role: "img", "aria-label": title }, container);
+    const t = svgEl("text", { x: 0, y: 14, fill: css("--ink"), "font-size": 13, "font-weight": 600 }, svg);
+    t.textContent = title;
+    const n = rows.length, step = (W - pad.l - pad.r) / n;
+    const X = (i) => pad.l + (i + 0.5) * step, Y = (v) => h - pad.b - (v / yMax) * (h - pad.t - pad.b);
+    [0, 0.5, 1].forEach((f) => {
+      const yv = yMax * f;
+      svgEl("line", { x1: pad.l, x2: W - pad.r, y1: Y(yv), y2: Y(yv), stroke: css("--hairline"), "stroke-width": 1 }, svg);
+      const lab = svgEl("text", { x: pad.l - 6, y: Y(yv) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, svg);
+      lab.textContent = yFmt(yv);
+    });
+    let lastYear = null;
+    rows.forEach((r, i) => {
+      const yr = r[H.date].slice(0, 4);
+      if (yr !== lastYear) {
+        if (lastYear !== null || r[H.date].slice(5, 7) === "01") {   // label a year where it starts
+          svgEl("line", { x1: X(i) - step / 2, x2: X(i) - step / 2, y1: h - pad.b, y2: h - pad.b + 4, stroke: css("--muted") }, svg);
+          const ty = svgEl("text", { x: X(i) - step / 2 + 3, y: h - 6, fill: css("--muted"), "font-size": 11 }, svg);
+          ty.textContent = yr;
+        }
+        lastYear = yr;
+      }
+    });
+    const guide = svgEl("line", { x1: 0, x2: 0, y1: pad.t, y2: h - pad.b, stroke: css("--ink-2"), "stroke-width": 1, visibility: "hidden" }, svg);
+    guides.push({ guide, X });
+    return { svg, X, Y, W, h, pad, step, n };
+  }
+
+  function hoverAt(i, rows, ev) {
+    guides.forEach((g) => { g.guide.setAttribute("x1", g.X(i)); g.guide.setAttribute("x2", g.X(i)); g.guide.setAttribute("visibility", "visible"); });
+    const r = rows.at(i), tip = $("ts-tip");
+    tip.textContent = "";
+    tip.appendChild(el("b", null, `Issued ${fmtDate(r[H.date], { year: true })}`));
+    const outcome = r[H.y] == null ? "not known (not imaged)" : (r[H.y] ? "above the flood line" : "below the flood line");
+    [`Water: ${fmtWater(r[H.water])}${r[H.age] ? ` (last seen ${r[H.age]} days earlier)` : ""}`,
+      `Rain, 36 days: ${r[H.rain] == null ? "–" : Math.round(r[H.rain]) + " mm"}`,
+      `Forecast made then: ${fmtPct(r[H.p])}`, `Two windows later: ${outcome}`].forEach((line) => tip.appendChild(el("div", null, line)));
+    tip.hidden = false;
+    const x = Math.min(ev.clientX + 16, window.innerWidth - tip.offsetWidth - 8);
+    tip.style.left = `${x}px`;
+    tip.style.top = `${Math.max(8, ev.clientY - tip.offsetHeight - 12)}px`;
+  }
+
+  function overlay(f, rows) {
+    const r = svgEl("rect", { x: f.pad.l, y: f.pad.t, width: f.W - f.pad.l - f.pad.r, height: f.h - f.pad.t - f.pad.b, fill: "transparent" }, f.svg);
+    r.addEventListener("mousemove", (ev) => {
+      const box = f.svg.getBoundingClientRect(), scale = f.W / box.width;
+      const i = Math.max(0, Math.min(f.n - 1, Math.floor(((ev.clientX - box.left) * scale - f.pad.l) / f.step)));
+      hoverAt(i, rows, ev);
+    });
+    r.addEventListener("mouseleave", () => { $("ts-tip").hidden = true; guides.forEach((g) => g.guide.setAttribute("visibility", "hidden")); });
+  }
+
+  function linePath(rows, col, X, Y, scale) {
+    let d = "", pen = false;
+    rows.forEach((r, i) => {
+      const v = r[col];
+      if (v == null) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${X(i).toFixed(1)} ${Y(v * scale).toFixed(1)}`;
+      pen = true;
+    });
+    return d;
+  }
+
+  function drawSeries() {
+    const hist = histCache[explainCode];
+    if (!hist) return;
+    guides = [];
+    const rows = rangeN ? hist.rows.slice(-rangeN) : hist.rows;
+    const thr = hist.flood_threshold_water_fraction;
+    const accent = css("--accent"), muted = css("--muted"), ink2 = css("--ink-2");
+
+    // 1. water level vs the county flood line
+    const wMax = 100 * Math.max(thr * 1.6, ...rows.map((r) => r[H.water] || 0)) * 1.08;
+    const a = frame($("ts-water"), rows, "Surface water seen by the radar (% of floodable land); dashed = this county's flood line", wMax,
+      (v) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)}%`, 190);
+    svgEl("line", { x1: a.pad.l, x2: a.W - a.pad.r, y1: a.Y(100 * thr), y2: a.Y(100 * thr), stroke: ink2, "stroke-dasharray": "5 4", "stroke-width": 1.25 }, a.svg);
+    const tl = svgEl("text", { x: a.W - a.pad.r, y: a.Y(100 * thr) - 5, "text-anchor": "end", fill: ink2, "font-size": 11 }, a.svg);
+    tl.textContent = `flood line ${fmtWater(thr)}`;
+    rows.forEach((r, i) => { if (r[H.water] == null) svgEl("rect", { x: a.X(i) - a.step / 2, y: a.h - a.pad.b - 4, width: Math.max(1, a.step - 0.5), height: 4, fill: css("--hairline") }, a.svg); });
+    svgEl("path", { d: linePath(rows, H.water, a.X, a.Y, 100), fill: "none", stroke: accent, "stroke-width": 2, "stroke-linejoin": "round" }, a.svg);
+    const last = rows.at(-1);
+    if (last[H.water] != null) svgEl("circle", { cx: a.X(rows.length - 1), cy: a.Y(100 * last[H.water]), r: 4.5, fill: accent, stroke: css("--surface"), "stroke-width": 2 }, a.svg);
+    overlay(a, rows);
+
+    // 2. rainfall
+    const rMax = Math.max(50, ...rows.map((r) => r[H.rain] || 0)) * 1.08;
+    const b = frame($("ts-rain"), rows, "Rainfall in the previous 36 days (mm, CHIRPS)", rMax, (v) => `${Math.round(v)}`, 130);
+    rows.forEach((r, i) => {
+      if (r[H.rain] == null) return;
+      svgEl("rect", { x: b.X(i) - b.step * 0.4, y: b.Y(r[H.rain]), width: Math.max(1, b.step * 0.8), height: b.h - b.pad.b - b.Y(r[H.rain]), fill: muted, "fill-opacity": 0.7 }, b.svg);
+    });
+    overlay(b, rows);
+
+    // 3. forecast made at the time + what happened
+    const c = frame($("ts-forecast"), rows, "Forecast made at each date (%). Top strip: red = was flooded two windows later, grey = was not", 100, (v) => `${Math.round(v)}%`, 190);
+    const tY = c.Y(100 * hist.decision_threshold);
+    svgEl("line", { x1: c.pad.l, x2: c.W - c.pad.r, y1: tY, y2: tY, stroke: ink2, "stroke-dasharray": "5 4", "stroke-width": 1.25 }, c.svg);
+    const at = svgEl("text", { x: c.W - c.pad.r, y: tY - 5, "text-anchor": "end", fill: ink2, "font-size": 11 }, c.svg);
+    at.textContent = `alert threshold ${pct(hist.decision_threshold)}`;
+    svgEl("path", { d: linePath(rows, H.p, c.X, c.Y, 100), fill: "none", stroke: accent, "stroke-width": 2, "stroke-linejoin": "round" }, c.svg);
+    rows.forEach((r, i) => {
+      if (r[H.y] == null) return;
+      svgEl("rect", { x: c.X(i) - c.step / 2, y: c.pad.t - 6, width: Math.max(1, c.step - 0.5), height: 5,
+        fill: r[H.y] ? css("--critical") : css("--hairline") }, c.svg);
+    });
+    if (last[H.p] != null) svgEl("circle", { cx: c.X(rows.length - 1), cy: c.Y(100 * last[H.p]), r: 4.5, fill: accent, stroke: css("--surface"), "stroke-width": 2 }, c.svg);
+    overlay(c, rows);
+
+    // 4. the last ten passes, newest first
+    const tb = document.querySelector("#explain-stream tbody");
+    tb.textContent = "";
+    hist.rows.slice(-10).reverse().forEach((r, k) => {
+      const tr = el("tr", k === 0 ? "latest" : "");
+      const outcome = r[H.y] == null ? "not known" : (r[H.y] ? "above flood line" : "below flood line");
+      [fmtDate(r[H.date], { year: true }), fmtWater(r[H.water]), r[H.age] == null ? "–" : `${r[H.age]} d`,
+        r[H.rain] == null ? "–" : `${Math.round(r[H.rain])} mm`, fmtPct(r[H.p]), outcome].forEach((txt) => tr.appendChild(el("td", null, txt)));
+      tb.appendChild(tr);
+    });
+  }
+
+  function loadExplain(code) {
+    if (!code || code === explainCode) return;
+    explainCode = code;
+    $("explain-county").value = code;
+    $("explain-verdict").textContent = "Loading…";
+    const h = histCache[code] ? Promise.resolve(histCache[code]) : getJSON(`/history/${code}`).then((x) => (histCache[code] = x));
+    Promise.all([getJSON(`/explain/${code}`), h]).then(([e]) => {
+      if (code !== explainCode) return;
+      explainData = e;
+      renderExplain(e);
+      drawSeries();
+    }).catch((err) => { $("explain-verdict").textContent = "Could not load this county's explanation."; console.error(err); });
+  }
+
+  function setupExplain(forecasts) {
+    const sel = $("explain-county");
+    [...forecasts].sort((p, q) => p.county.localeCompare(q.county)).forEach((f) => sel.appendChild(new Option(`${f.county} (${f.state})`, f.county_pcode)));
+    sel.addEventListener("change", () => { loadExplain(sel.value); });
+    document.querySelectorAll(".range-toggle button").forEach((b) => b.addEventListener("click", () => {
+      document.querySelectorAll(".range-toggle button").forEach((x) => x.classList.toggle("active", x === b));
+      rangeN = Number(b.dataset.range);
+      drawSeries();
+    }));
+    let t;
+    addEventListener("resize", () => { clearTimeout(t); t = setTimeout(drawSeries, 150); });
+    loadExplain(forecasts[0].county_pcode);
+  }
+
   /* ---------- boot ---------- */
   Promise.all([getJSON("/forecast/latest"), getJSON("/model"), getJSON("/static/data/counties.geojson")])
     .then(([fc, card, geo]) => {
@@ -230,6 +451,7 @@
       });
       drawList(fc.forecasts);
       scores(card);
+      setupExplain(fc.forecasts);
     })
     .catch((err) => {
       $("hero-lede").textContent = "The forecast could not be loaded. Please try again in a moment.";

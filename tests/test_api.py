@@ -4,7 +4,7 @@ import math
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from api.main import app, latest
+from api.main import INPUTS, app, latest
 
 client = TestClient(app)
 
@@ -72,6 +72,21 @@ def test_data_quality_flag():
     assert q[5].startswith("unreliable")
     rec = client.get("/forecast/latest/SS0302").json()
     assert "data_quality" in rec and "water_observation_age_days" in rec
+
+
+def test_explain_traces_the_served_decision():
+    """The explanation reproduces exactly the probability and alert that /forecast/latest serves."""
+    for code in ("SS0302", latest["adm2_pcode"].iloc[-1]):
+        e = client.get(f"/explain/{code}").json()
+        f = client.get(f"/forecast/latest/{code}").json()
+        assert abs(e["probability"] - f["probability"]) < 1e-4 and e["alert"] == f["alert"]
+        steps = {s["step"]: s["value"] for s in e["decision_steps"]}
+        assert 0 <= steps["model score"] <= 1 and steps["decision"] == e["alert"]
+        assert len(e["drivers"]) >= 4 and set(e["inputs"]) == set(INPUTS)
+    h = client.get("/history/SS0302").json()
+    assert len(h["rows"]) == 295 and h["columns"][0] == "issue_date"
+    assert client.get("/history/SS0302?fmt=csv").headers["content-type"].startswith("text/csv")
+    assert client.get("/explain/SS9999").status_code == 404
 
 
 def test_timing_header():

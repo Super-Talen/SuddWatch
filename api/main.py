@@ -35,6 +35,11 @@ PIPE, PLATT = bundle["pipeline"], bundle["platt"]
 THRESHOLD = bundle["threshold_dynamic"]
 INPUTS = bundle["input_columns"]
 latest = pd.read_csv(LATEST_PATH)
+history = pd.read_csv(ROOT / "api/county_history.csv")
+_train_hist = history[history["split"] == "train"]
+REF_WATER = _train_hist.groupby(["adm2_pcode", "month"])["water_frac"].median()     # "normal" for county x month
+REF_RAIN = _train_hist.groupby(["adm2_pcode", "month"])["rain_36d_mm"].median()
+REF_COVER = _train_hist.groupby("adm2_pcode")[["n_scenes", "obs_frac"]].median()
 MODEL_LOAD_MS = round(1000 * (time.perf_counter() - _t_load), 1)
 log.info(json.dumps({"event": "startup", "model_load_ms": MODEL_LOAD_MS, "counties": int(len(latest))}))
 MAX_PREDICT_ROWS = 500
@@ -150,6 +155,116 @@ def forecast_county(county_pcode: str):
     if df.empty:
         raise HTTPException(404, f"Unknown county pcode '{county_pcode}'. See /counties.")
     return {**window(latest["issue_date"].iloc[0]), **as_records(df)[0]}
+
+
+def _clean(v):
+    """JSON-safe scalar: NaN -> None, numpy -> Python."""
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return None
+    if isinstance(v, (np.floating, np.integer)):
+        v = v.item()
+        return None if isinstance(v, float) and np.isnan(v) else v
+    return v
+
+
+def _county(pcode: str) -> pd.DataFrame:
+    df = latest[latest["adm2_pcode"].str.upper() == pcode.upper()]
+    if df.empty:
+        raise HTTPException(404, f"Unknown county pcode '{pcode}'. See /counties.")
+    return df
+
+
+@app.get("/history/{county_pcode}", tags=["explain"])
+def county_history(county_pcode: str, fmt: str = Query("json", pattern="^(json|csv)$",
+                                                       description="json, or csv to download")):
+    """The county's data stream 2017-2026: what the satellite saw each 12-day window, rainfall, the flood
+    threshold, whether the county was above it two windows later, and the forecast the model made at the time
+    (out-of-sample: each period scored by a model that never saw it)."""
+    row = _county(county_pcode).iloc[0]
+    h = history[history["adm2_pcode"] == row["adm2_pcode"]]
+    if fmt == "csv":
+        from fastapi.responses import Response
+        return Response(h.to_csv(index=False), media_type="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename=suddwatch_{row['adm2_pcode']}_history.csv"})
+    cols = ["issue_date", "split", "water_frac", "water_frac_days", "rain_36d_mm", "y_flood_2_4wk", "p_forecast"]
+    return {"county_pcode": row["adm2_pcode"], "county": row["adm2_name"], "state": row["adm1_name"],
+            "flood_threshold_water_fraction": float(row["y_threshold_frac"]), "decision_threshold": THRESHOLD,
+            "columns": cols, "rows": [[_clean(v) for v in r] for r in h[cols].itertuples(index=False)]}
+
+
+def _p_dyn(X: pd.DataFrame) -> float:
+    p = PLATT(PIPE.predict_proba(X.reindex(columns=INPUTS))[:, 1])
+    return float(prior_shift(p, PLATT.base_prior, float(np.clip(bundle["pi_latest_known"], 0.02, 0.98)))[0])
+
+
+@app.get("/explain/{county_pcode}", tags=["explain"])
+def explain(county_pcode: str):
+    """How the latest decision for one county was reached: the raw inputs, the features the pipeline derived from
+    them, each step from model score to alert, and what moved the probability. Each driver = the probability with
+    that input group as it is, minus the probability with the group set to this county's normal (training-period
+    median) for the month; the drivers are not additive."""
+    row = _county(county_pcode)
+    X = row.reindex(columns=INPUTS)
+    r = row.iloc[0]
+    pc, month = r["adm2_pcode"], int(r["month"])
+    derived = PIPE[:6].transform(X).iloc[0]                       # imputation, delta, anomaly, ratio, clipping
+    p_raw = float(PIPE.predict_proba(X)[:, 1][0])
+    p_cal = float(PLATT([p_raw])[0])
+    pi_new = float(np.clip(bundle["pi_latest_known"], 0.02, 0.98))
+    p_dyn = float(prior_shift(np.array([p_cal]), PLATT.base_prior, pi_new)[0])
+
+    w_norm = REF_WATER.get((pc, month), np.nan)
+    rain_norm = REF_RAIN.get((pc, month), np.nan)
+    cover = REF_COVER.loc[pc] if pc in REF_COVER.index else None
+
+    def with_(**kv):
+        Z = X.copy()
+        for k, v in kv.items():
+            Z[k] = v
+        return Z
+    cur = r["water_frac"] if pd.notna(r["water_frac"]) else derived["water_frac"]
+    scenarios = {
+        "current water level": with_(water_frac=w_norm, water_frac_last=w_norm, water_frac_days=0.0),
+        "change since last window": with_(water_frac_lag1=cur, water_frac_lag1_last=cur, water_frac_lag1_days=12.0),
+        "water vs the last 12 months": with_(water_frac_12m_mean=cur),
+        "rainfall (36-day total and 90-day anomaly)": with_(rain_36d_mm=rain_norm, rain_90d_anom_mm=0.0),
+    }
+    if cover is not None:
+        scenarios["radar coverage (scenes, share imaged)"] = with_(n_scenes=cover["n_scenes"], obs_frac=cover["obs_frac"])
+    drivers = [{"driver": k, "change_pct_points": round(100 * (p_dyn - _p_dyn(Z)), 1)} for k, Z in scenarios.items()]
+    normal = with_(water_frac=w_norm, water_frac_last=w_norm, water_frac_days=0.0, water_frac_lag1=w_norm,
+                   water_frac_lag1_last=w_norm, water_frac_lag1_days=12.0, water_frac_12m_mean=w_norm,
+                   rain_36d_mm=rain_norm, rain_90d_anom_mm=0.0)
+    thr = float(r["y_threshold_frac"])
+    return {
+        **window(r["issue_date"]), "county_pcode": pc, "county": r["adm2_name"], "state": r["adm1_name"],
+        "inputs": {c: _clean(r[c]) for c in INPUTS},
+        "derived_features": {
+            "water_frac_used": _clean(derived["water_frac"]),
+            "water_frac_was_filled": bool(derived["water_frac_was_missing"]),
+            "water_ratio_to_threshold": _clean(derived["water_ratio"]),
+            "water_frac_delta": _clean(derived["water_frac_delta"]),
+            "water_frac_anomaly_vs_12_months": _clean(derived["water_frac_anomaly"]),
+            "rain_36d_mm_after_clipping": _clean(derived["rain_36d_mm"]),
+            "county_flood_threshold_water_frac": thr,
+            "county_normal_water_frac_this_month": _clean(w_norm),
+        },
+        "decision_steps": [
+            {"step": "model score", "value": round(p_raw, 4),
+             "how": "gradient-boosted trees (200 trees) on the 26 pipeline features"},
+            {"step": "calibrated probability", "value": round(p_cal, 4),
+             "how": "Platt scaling fitted on out-of-sample predictions"},
+            {"step": "adjusted to the current flood rate", "value": round(p_dyn, 4),
+             "how": f"Bayes prior shift from the calibration flood rate {PLATT.base_prior:.3f} to the recent national rate {pi_new:.3f}"},
+            {"step": "decision", "value": bool(p_dyn >= THRESHOLD),
+             "how": f"alert if the adjusted probability >= {THRESHOLD} (chosen on validation: best Macro-F1 with false alarms <= 15%)"},
+        ],
+        "probability": round(p_dyn, 4), "alert": bool(p_dyn >= THRESHOLD), "decision_threshold": THRESHOLD,
+        "flood_rates": {"when_calibrated": round(PLATT.base_prior, 4), "recent_national": round(pi_new, 4)},
+        "probability_if_conditions_were_normal": round(_p_dyn(normal), 4),
+        "drivers": sorted(drivers, key=lambda d: -abs(d["change_pct_points"])),
+        "data_quality": str(data_quality(pd.Series([r["water_frac_days"]]))[0]),
+    }
 
 
 class FeatureRow(BaseModel):

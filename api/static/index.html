@@ -17,6 +17,7 @@
     </a>
     <nav>
       <a href="#forecast">Forecast</a>
+      <a class="wide" href="#explain">Why?</a>
       <a class="wide" href="#evidence">Satellite view</a>
       <a class="wide" href="#how">How it works</a>
       <a href="/docs">API</a>
@@ -59,7 +60,55 @@
             <select id="state"><option value="">All states</option></select>
             <span class="list-count" id="list-count"></span>
           </div>
+          <a class="why-link" href="#explain" id="why-link">Why this forecast? See the data behind it ↓</a>
           <ol class="county-list" id="county-list" aria-label="Counties ranked by flood probability"></ol>
+        </div>
+      </div>
+    </section>
+
+    <section id="explain" class="section">
+      <div class="section-head">
+        <h2>Why this forecast?</h2>
+        <p>Pick a county on the map or in the list. Below is the data the decision was made from and every step from
+          satellite measurement to alert. The charts show the county's full record: what the radar saw every 12 days, the
+          rain, and the forecast the model would have made at each date (each period scored by a model that never saw it).</p>
+      </div>
+      <div class="explain-card" id="explain-card">
+        <div class="explain-top">
+          <div>
+            <label for="explain-county" class="sr-only">County</label>
+            <select id="explain-county" aria-label="County to explain"></select>
+            <p class="explain-verdict" id="explain-verdict">Loading…</p>
+            <p class="explain-normal" id="explain-normal"></p>
+          </div>
+          <a class="download" id="explain-download" href="#" download>Download this county's data (CSV)</a>
+        </div>
+
+        <h3 class="sub">1. How the decision was reached</h3>
+        <ol class="flow" id="explain-flow"></ol>
+
+        <h3 class="sub">2. What moved the probability</h3>
+        <p class="hint">Each bar: how many percentage points the probability changes when that input is as measured,
+          instead of this county's normal value for the month. Bars are not additive.</p>
+        <div id="explain-drivers" class="drivers"></div>
+
+        <h3 class="sub">3. The data stream behind it</h3>
+        <div class="range-toggle" role="group" aria-label="Time range">
+          <button type="button" data-range="90" class="active">Last 3 years</button>
+          <button type="button" data-range="0">All (2017–2026)</button>
+        </div>
+        <div class="ts" id="ts-water"></div>
+        <div class="ts" id="ts-rain"></div>
+        <div class="ts" id="ts-forecast"></div>
+        <div class="ts-tip" id="ts-tip" hidden></div>
+
+        <h3 class="sub">4. The last ten satellite passes</h3>
+        <div class="table-wrap">
+          <table class="stream" id="explain-stream">
+            <thead><tr><th>Issue date</th><th>Water (% of floodable land)</th><th>Data age</th><th>Rain, 36 days</th>
+              <th>Forecast made then</th><th>Outcome 2 windows later</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
       </div>
     </section>
