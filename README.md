@@ -157,7 +157,7 @@ Phase 3 answers the Phase 2 feedback point by point and adds the forecasting mod
 | Test (Jul 2025 – Aug 2026) | PR-AUC **0.927**, Macro-F1 **0.888**, false alarms **10.5 %**, ECE **0.031** (persistence PR-AUC 0.919; see the disclosure in the response document) |
 | Year-by-year metrics | [`phase3_modeling/results/metrics_by_year.csv`](phase3_modeling/results/metrics_by_year.csv), 2017–2026 |
 | API | FastAPI in [`api/main.py`](api/main.py): `/forecast/latest`, `/forecast/latest/{county}`, `/explain/{county}`, `/history/{county}`, `/predict`, `/model`, `/counties`, `/health`, docs at `/docs` |
-| Live website | **https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/** (map of all 79 counties, ranked list, satellite and field photos) |
+| Live website | **https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/** (map of all 79 counties, ranked list, *Why this forecast?* data stream, *Try the model* form that sends your own inputs to `/predict`, satellite and field photos) |
 | Live API docs | https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/docs (Azure Container Apps, South Africa North; scales to zero when idle, so the first request may take a few seconds) |
 | Web page | [`api/static/`](api/static/): `index.html`, `styles.css` and `app.js` read `/forecast/latest` and `/model` in the browser; map shapes and photos are built by [`src/build_web_assets.py`](src/build_web_assets.py) |
 
@@ -169,7 +169,7 @@ Phase 3 answers the Phase 2 feedback point by point and adds the forecasting mod
 | [`/forecast/latest?state=Jonglei`](https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/forecast/latest?state=Jonglei) | every county in one state |
 | [`/forecast/latest/SS0302`](https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/forecast/latest/SS0302) | one county (Ayod) |
 | [`/model`](https://suddwatch-api.wittypond-9ed3ebe4.southafricanorth.azurecontainerapps.io/model) | model card: target, threshold, validation and test metrics, library versions |
-| `POST /predict` | scores your own feature rows (schema and an example in `/docs`) |
+| `POST /predict` | scores your own feature rows: returns model score, calibrated and adjusted probability, and the alert (schema in `/docs`; the website's *Try the model* form uses it) |
 
 **Run the API locally**
 

@@ -66,13 +66,18 @@ async def timing_log(request: Request, call_next):
     return response
 
 
-def score(df: pd.DataFrame, known_prevalence: Optional[float] = None) -> pd.DataFrame:
-    """Calibrated probability, prior-shift-corrected to the recent known flood rate, and the alert flag."""
+def score(df: pd.DataFrame, known_prevalence: Optional[float] = None, detail: bool = False) -> pd.DataFrame:
+    """Calibrated probability, prior-shift-corrected to the recent known flood rate, and the alert flag.
+    detail=True also returns the two intermediate steps (raw model score, calibrated probability)."""
     X = df.reindex(columns=INPUTS)
-    p_cal = PLATT(PIPE.predict_proba(X)[:, 1])
+    p_raw = PIPE.predict_proba(X)[:, 1]
+    p_cal = PLATT(p_raw)
     pi = bundle["pi_latest_known"] if known_prevalence is None else known_prevalence
     p = prior_shift(p_cal, PLATT.base_prior, float(np.clip(pi, 0.02, 0.98)))
-    return pd.DataFrame({"probability": np.round(p, 4), "alert": p >= THRESHOLD}, index=df.index)
+    out = pd.DataFrame({"probability": np.round(p, 4), "alert": p >= THRESHOLD}, index=df.index)
+    if detail:
+        out["model_score"], out["calibrated_probability"] = np.round(p_raw, 4), np.round(p_cal, 4)
+    return out
 
 
 def window(issue: str) -> dict:
@@ -248,6 +253,7 @@ def explain(county_pcode: str):
             "rain_36d_mm_after_clipping": _clean(derived["rain_36d_mm"]),
             "county_flood_threshold_water_frac": thr,
             "county_normal_water_frac_this_month": _clean(w_norm),
+            "county_normal_rain_36d_mm_this_month": _clean(rain_norm),
         },
         "decision_steps": [
             {"step": "model score", "value": round(p_raw, 4),
@@ -303,6 +309,11 @@ class PredictRequest(BaseModel):
 @app.post("/predict", tags=["forecast"])
 def predict(req: PredictRequest):
     df = pd.DataFrame([r.model_dump() for r in req.rows]).astype({c: float for c in INPUTS if c not in ("adm2_pcode", "adm1_name", "month")})
-    s = score(df, req.known_prevalence)
-    return {"threshold": THRESHOLD, "predictions": [{"county_pcode": c, "probability": float(p), "alert": bool(a)}
-                                                     for c, p, a in zip(df["adm2_pcode"], s["probability"], s["alert"])]}
+    s = score(df, req.known_prevalence, detail=True)
+    pi = bundle["pi_latest_known"] if req.known_prevalence is None else req.known_prevalence
+    return {"threshold": THRESHOLD,
+            "flood_rates": {"when_calibrated": round(PLATT.base_prior, 4), "used_for_adjustment": round(float(np.clip(pi, 0.02, 0.98)), 4)},
+            "predictions": [{"county_pcode": c, "model_score": float(m), "calibrated_probability": float(k),
+                             "probability": float(p), "alert": bool(a)}
+                            for c, m, k, p, a in zip(df["adm2_pcode"], s["model_score"], s["calibrated_probability"],
+                                                     s["probability"], s["alert"])]}

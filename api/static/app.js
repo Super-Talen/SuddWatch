@@ -278,10 +278,10 @@
   /* three stacked time-series charts on one time axis, with a shared hover */
   function frame(container, rows, title, yMax, yFmt, h) {
     container.textContent = "";
-    const W = Math.max(320, container.clientWidth || 700), pad = { l: 52, r: 16, t: 26, b: 22 };
+    container.appendChild(el("div", "ts-title", title));            // HTML title, so it wraps on a phone
+    h -= 16;
+    const W = Math.max(280, container.clientWidth || 700), pad = { l: 52, r: 16, t: 10, b: 22 };
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${h}`, role: "img", "aria-label": title }, container);
-    const t = svgEl("text", { x: 0, y: 14, fill: css("--ink"), "font-size": 13, "font-weight": 600 }, svg);
-    t.textContent = title;
     const n = rows.length, step = (W - pad.l - pad.r) / n;
     const X = (i) => pad.l + (i + 0.5) * step, Y = (v) => h - pad.b - (v / yMax) * (h - pad.t - pad.b);
     [0, 0.5, 1].forEach((f) => {
@@ -406,7 +406,7 @@
     $("explain-county").value = code;
     $("explain-verdict").textContent = "Loading…";
     const h = histCache[code] ? Promise.resolve(histCache[code]) : getJSON(`/history/${code}`).then((x) => (histCache[code] = x));
-    Promise.all([getJSON(`/explain/${code}`), h]).then(([e]) => {
+    Promise.all([getExplain(code), h]).then(([e]) => {
       if (code !== explainCode) return;
       explainData = e;
       renderExplain(e);
@@ -426,6 +426,177 @@
     let t;
     addEventListener("resize", () => { clearTimeout(t); t = setTimeout(drawSeries, 150); });
     loadExplain(forecasts[0].county_pcode);
+  }
+
+  /* ---------- try the model: enter data, POST /predict ---------- */
+  // kind "pct": the model takes a fraction, the form shows a percentage. null-able fields may be left empty.
+  const TRY_MAIN = [
+    ["water_frac", "Water now", "pct", "% of floodable land; leave empty if the radar did not image the county", true],
+    ["water_frac_lag1", "Water one pass earlier (12 days before)", "pct", "% of floodable land", true],
+    ["water_frac_12m_mean", "Average water over the past 12 months", "pct", "% of floodable land", true],
+    ["water_frac_last", "Last water level the radar saw", "pct", "used only when “Water now” is empty", true],
+    ["water_frac_days", "Age of that observation", "num", "days (0 = imaged on the forecast date)", true],
+    ["rain_36d_mm", "Rain in the past 36 days", "num", "mm (CHIRPS)"],
+    ["rain_90d_anom_mm", "Rain over 90 days vs normal", "num", "mm above (+) or below (−) the 2001–2016 average"],
+    ["month", "Month of the forecast", "month", ""],
+    ["obs_frac", "Share of the county imaged", "pct", "%"],
+    ["n_scenes", "Sentinel-1 scenes in the window", "num", "count"],
+  ];
+  const TRY_FIXED = [
+    ["y_threshold_frac", "County flood line (2017–2023 75th percentile)", "pct", "% of floodable land"],
+    ["water_frac_lag1_last", "Last water seen before the previous pass", "pct", "gap-filling helper", true],
+    ["water_frac_lag1_days", "Age of that observation", "num", "days", true],
+    ["county_area_km2", "County area", "num", "km²"],
+    ["jrc_water_occurrence_pct", "Long-term water occurrence (JRC, 1984–2021)", "num", "%"],
+    ["elev_mean_m", "Mean elevation", "num", "m"],
+    ["elev_std_m", "Elevation spread", "num", "m (standard deviation)"],
+    ["slope_mean_deg", "Mean slope", "num", "degrees"],
+    ["hand_mean_m", "Mean height above the nearest river", "num", "m (MERIT Hydro HAND)"],
+    ["hand_lt5m_frac", "Land less than 5 m above a river", "pct", "% of the county"],
+    ["twi_mean", "Topographic wetness index", "num", "higher = wetter"],
+  ];
+  const TRY_ALL = [...TRY_MAIN, ...TRY_FIXED];
+  const explainCache = {};
+  const getExplain = (code) => explainCache[code] ? Promise.resolve(explainCache[code])
+    : getJSON(`/explain/${code}`).then((x) => (explainCache[code] = x));
+  let tryCode = null, tryExact = {}, tryServed = null;
+  const tryShow = (v, kind) => v == null ? "" : kind === "pct" ? String(Number((100 * v).toPrecision(4))) : String(Number(Number(v).toFixed(3)));
+
+  function tryField([key, label, kind, hint, nullable]) {
+    const wrap = el("label", "try-field");
+    wrap.appendChild(el("span", "try-label", label));
+    let input;
+    if (kind === "month") {
+      input = el("select");
+      MONTH_NAMES.forEach((m, i) => input.appendChild(new Option(m, String(i + 1))));
+    } else {
+      input = el("input");
+      input.type = "number"; input.step = "any"; input.inputMode = "decimal";
+      if (kind === "pct") { input.min = "0"; input.max = "100"; }
+      if (nullable) input.placeholder = "empty = not observed";
+    }
+    input.id = `try-${key}`; input.dataset.key = key; input.dataset.kind = kind;
+    input.addEventListener("input", () => {
+      input.dataset.dirty = "1";
+      // when the radar sees the water now, "last seen" is that same value, taken today
+      if (key === "water_frac" && input.value !== "") setTry("water_frac_last", Number(input.value) / 100, true);
+      if (key === "water_frac_lag1" && input.value !== "") setTry("water_frac_lag1_last", Number(input.value) / 100, true);
+      document.querySelectorAll(".try-presets button").forEach((b) => b.classList.remove("active"));
+    });
+    wrap.appendChild(input);
+    if (hint) wrap.appendChild(el("span", "try-hint", hint));
+    return wrap;
+  }
+
+  function setTry(key, v, dirty) {
+    const input = $(`try-${key}`);
+    if (!input) return;
+    tryExact[key] = v;
+    input.value = input.dataset.kind === "month" ? String(v) : tryShow(v, input.dataset.kind);
+    if (dirty) input.dataset.dirty = "1"; else delete input.dataset.dirty;
+  }
+
+  function readTry() {
+    const row = { adm2_pcode: tryExact.adm2_pcode, adm1_name: tryExact.adm1_name };
+    TRY_ALL.forEach(([key, , kind]) => {
+      const input = $(`try-${key}`);
+      if (input.dataset.dirty !== "1" && kind !== "month") { row[key] = tryExact[key]; return; }   // untouched: exact value
+      if (input.value === "") { row[key] = null; return; }
+      const v = Number(input.value);
+      row[key] = kind === "pct" ? v / 100 : kind === "month" ? Math.round(v) : v;
+    });
+    return row;
+  }
+
+  function applyPreset(name) {
+    const e = explainCache[tryCode];
+    if (!e) return;
+    document.querySelectorAll(".try-presets button").forEach((b) => b.classList.toggle("active", b.dataset.preset === name));
+    const inp = e.inputs, d = e.derived_features, thr = inp.y_threshold_frac;
+    TRY_ALL.forEach(([key]) => setTry(key, inp[key], false));
+    setTry("month", inp.month, false);
+    if (name === "normal") {                         // the county's typical water and rain for this month
+      const w = d.county_normal_water_frac_this_month;
+      [["water_frac", w], ["water_frac_last", w], ["water_frac_days", 0], ["water_frac_lag1", w], ["water_frac_lag1_last", w],
+        ["water_frac_lag1_days", 12], ["water_frac_12m_mean", w], ["rain_90d_anom_mm", 0]].forEach(([k, v]) => setTry(k, v, true));
+      if (d.county_normal_rain_36d_mm_this_month != null) setTry("rain_36d_mm", d.county_normal_rain_36d_mm_this_month, true);
+    } else if (name === "rising") {                  // just under the flood line last pass, well over it now
+      [["water_frac_lag1", 0.9 * thr], ["water_frac_lag1_last", 0.9 * thr], ["water_frac_lag1_days", 12],
+        ["water_frac", 2.5 * thr], ["water_frac_last", 2.5 * thr], ["water_frac_days", 0]].forEach(([k, v]) => setTry(k, v, true));
+    } else if (name === "gap") {                     // this pass not imaged: the model falls back on the previous pass
+      const prev = inp.water_frac_lag1 != null ? inp.water_frac_lag1 : inp.water_frac_last;
+      [["water_frac", null], ["water_frac_last", prev], ["water_frac_days", 12]].forEach(([k, v]) => setTry(k, v, true));
+    }
+    $("try-result").hidden = true;
+  }
+
+  function loadTry(code) {
+    tryCode = code;
+    $("try-county").value = code;
+    $("try-status").textContent = "Loading this county's latest measurements…";
+    getExplain(code).then((e) => {
+      if (code !== tryCode) return;
+      tryExact = { adm2_pcode: e.county_pcode, adm1_name: e.state };
+      tryServed = e;
+      $("try-status").textContent = "";
+      applyPreset("latest");
+    }).catch(() => { $("try-status").textContent = "Could not load this county."; });
+  }
+
+  function runTry(ev) {
+    ev.preventDefault();
+    if (!tryServed) return;
+    const body = { rows: [readTry()] };
+    $("try-run").disabled = true;
+    $("try-status").textContent = "Running the model…";
+    $("try-request").textContent = JSON.stringify(body, null, 2);
+    const t0 = performance.now();
+    fetch("/predict", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json().then((j) => ({ ok: r.ok, status: r.status, j, ms: r.headers.get("X-Process-Time-ms") })))
+      .then(({ ok, status, j, ms }) => {
+        $("try-response").textContent = JSON.stringify(j, null, 2);
+        $("try-result").hidden = false;
+        if (!ok) {
+          const msgs = (j.detail || []).map((x) => `${(x.loc || []).slice(-1)[0]}: ${x.msg}`).join("; ");
+          $("try-verdict").textContent = `The API refused this input (HTTP ${status}). ${msgs}`;
+          $("try-compare").textContent = "Inputs are checked before they reach the model, so impossible values never get a forecast.";
+          $("try-flow").textContent = "";
+          $("try-status").textContent = "";
+          return;
+        }
+        const p = j.predictions[0], e = tryServed;
+        const v = $("try-verdict");
+        v.textContent = "";
+        v.append(`Your scenario for ${e.county}: `, el("b", null, pct(p.probability)),
+          " chance of being above the county's flood line 13–24 days later. ");
+        v.appendChild(el("span", p.alert ? "pill" : "", p.alert ? "▲ ALERT" : "No alert"));
+        const diff = Math.round(100 * (p.probability - e.probability));
+        $("try-compare").textContent = `The live forecast from the latest satellite pass is ${pct(e.probability)}` +
+          (diff === 0 ? ", the same." : `, so your changes moved it by ${diff > 0 ? "+" : ""}${diff} percentage points.`);
+        const flow = $("try-flow");
+        flow.textContent = "";
+        flow.append(
+          flowItem("1 · Your inputs", `${Object.keys(body.rows[0]).length}`, "values sent to the model. The pipeline fills radar gaps from past data and builds 26 features from them."),
+          flowItem("2 · Model score", p.model_score.toFixed(2), "200 gradient-boosted trees."),
+          flowItem("3 · Calibrated", pct(p.calibrated_probability), "Platt scaling: a score turned into a probability that matches how often such scores came true."),
+          flowItem("4 · Adjusted to today", pct(p.probability), `Flood rate now ${pct(j.flood_rates.used_for_adjustment)} vs ${pct(j.flood_rates.when_calibrated)} when calibrated.`),
+          flowItem("5 · Decision", p.alert ? "ALERT" : "No alert", `Alert when the probability is at least ${pct(j.threshold)}.`, "final" + (p.alert ? " alert" : "")));
+        $("try-status").textContent = `Answered by the live model in ${ms ? Math.round(Number(ms)) : "–"} ms on the server (${Math.round(performance.now() - t0)} ms round trip).`;
+      })
+      .catch((err) => { $("try-status").textContent = "The model could not be reached. Please try again."; console.error(err); })
+      .finally(() => { $("try-run").disabled = false; });
+  }
+
+  function setupTry(forecasts) {
+    TRY_MAIN.forEach((f) => $("try-main").appendChild(tryField(f)));
+    TRY_FIXED.forEach((f) => $("try-fixed").appendChild(tryField(f)));
+    $("try-fixed-count").textContent = TRY_FIXED.length;
+    const sel = $("try-county");
+    [...forecasts].sort((p, q) => p.county.localeCompare(q.county)).forEach((f) => sel.appendChild(new Option(`${f.county} (${f.state})`, f.county_pcode)));
+    sel.addEventListener("change", () => loadTry(sel.value));
+    document.querySelectorAll(".try-presets button").forEach((b) => b.addEventListener("click", () => applyPreset(b.dataset.preset)));
+    $("try-form").addEventListener("submit", runTry);
+    loadTry(forecasts[0].county_pcode);
   }
 
   /* ---------- boot ---------- */
@@ -452,6 +623,7 @@
       drawList(fc.forecasts);
       scores(card);
       setupExplain(fc.forecasts);
+      setupTry(fc.forecasts);
     })
     .catch((err) => {
       $("hero-lede").textContent = "The forecast could not be loaded. Please try again in a moment.";

@@ -18,6 +18,7 @@
     <nav>
       <a href="#forecast">Forecast</a>
       <a class="wide" href="#explain">Why?</a>
+      <a href="#try">Try it</a>
       <a class="wide" href="#evidence">Satellite view</a>
       <a class="wide" href="#how">How it works</a>
       <a href="/docs">API</a>
@@ -109,6 +110,55 @@
               <th>Forecast made then</th><th>Outcome 2 windows later</th></tr></thead>
             <tbody></tbody>
           </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="try" class="section">
+      <div class="section-head">
+        <h2>Try the model</h2>
+        <p>Enter the data yourself. The form starts with a county's measurements from the latest satellite pass. Change any
+          value and press <strong>Run the model</strong>: the page sends your numbers to the live model
+          (<code>POST /predict</code>), which is the same model and the same steps that made the map.</p>
+      </div>
+      <div class="explain-card try-card">
+        <form id="try-form" novalidate>
+          <div class="try-top">
+            <label>County <select id="try-county" aria-label="County"></select></label>
+            <div class="try-presets" role="group" aria-label="Example scenarios">
+              <span class="try-presets-label">Start from:</span>
+              <button type="button" data-preset="latest" class="active">Latest satellite pass</button>
+              <button type="button" data-preset="normal">A normal month</button>
+              <button type="button" data-preset="rising">Water rising fast</button>
+              <button type="button" data-preset="gap">Radar missed this pass</button>
+            </div>
+          </div>
+
+          <h3 class="sub">What was measured on the forecast date</h3>
+          <div class="try-grid" id="try-main"></div>
+
+          <details class="try-more">
+            <summary>Fixed county properties (terrain, size, flood line): <span id="try-fixed-count"></span> more inputs</summary>
+            <div class="try-grid" id="try-fixed"></div>
+          </details>
+
+          <div class="try-actions">
+            <button type="submit" class="cta try-run" id="try-run">Run the model</button>
+            <span class="try-status" id="try-status" role="status"></span>
+          </div>
+        </form>
+
+        <div id="try-result" class="try-result" hidden>
+          <p class="explain-verdict" id="try-verdict"></p>
+          <p class="explain-normal" id="try-compare"></p>
+          <ol class="flow" id="try-flow"></ol>
+          <details class="try-json">
+            <summary>See exactly what was sent to the model and what came back (JSON)</summary>
+            <div class="json-pair">
+              <div><h4>Request: <code>POST /predict</code></h4><pre id="try-request"></pre></div>
+              <div><h4>Response</h4><pre id="try-response"></pre></div>
+            </div>
+          </details>
         </div>
       </div>
     </section>

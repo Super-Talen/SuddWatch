@@ -99,6 +99,23 @@ def test_predict_matches_forecast():
     payload = {k: (None if isinstance(v, float) and math.isnan(v) else v)
                for k, v in row.drop(["adm2_name", "issue_date"]).to_dict().items()}
     payload["month"] = int(payload["month"])
-    p = client.post("/predict", json={"rows": [payload]}).json()["predictions"][0]["probability"]
+    pred = client.post("/predict", json={"rows": [payload]}).json()["predictions"][0]
     f = client.get(f"/forecast/latest/{row['adm2_pcode']}").json()["probability"]
-    assert abs(p - f) < 1e-6
+    assert abs(pred["probability"] - f) < 1e-6
+    # the intermediate steps match the decision trace that /explain gives for the same county
+    steps = {s["step"]: s["value"] for s in client.get(f"/explain/{row['adm2_pcode']}").json()["decision_steps"]}
+    assert abs(pred["model_score"] - steps["model score"]) < 1e-4
+    assert abs(pred["calibrated_probability"] - steps["calibrated probability"]) < 1e-4
+
+
+def test_predict_responds_to_edited_inputs():
+    """The website's 'Try the model' form: raising the water level far above the county's flood line raises the
+    probability; a radar gap (water_frac missing) is filled from the last observation instead of failing."""
+    good = _valid_payload()
+    base = client.post("/predict", json={"rows": [good]}).json()["predictions"][0]["probability"]
+    wet = {**good, "water_frac": 4 * good["y_threshold_frac"], "water_frac_last": 4 * good["y_threshold_frac"],
+           "water_frac_lag1": 3 * good["y_threshold_frac"], "water_frac_lag1_last": 3 * good["y_threshold_frac"]}
+    assert client.post("/predict", json={"rows": [wet]}).json()["predictions"][0]["probability"] >= base
+    gap = {**good, "water_frac": None, "water_frac_days": 24}
+    r = client.post("/predict", json={"rows": [gap]})
+    assert r.status_code == 200 and 0 <= r.json()["predictions"][0]["probability"] <= 1
