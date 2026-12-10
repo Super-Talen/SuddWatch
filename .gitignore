@@ -24,6 +24,9 @@ data/raw/ssd_admin_boundaries/ssd_adminpoints.geojson
 # per-chunk Earth Engine caches (the merged CSVs ARE tracked, incl. chirps_daily_by_county.csv)
 data/raw/gee/s1/
 data/raw/gee/chirps/
+data/raw/chirps_prelim/
+# live-refresh panels: rebuilt from the tracked raw extracts by src.build_panel --live / src.features_v2 --live
+data/live/
 
 # --- OS / editor clutter ---
 .DS_Store

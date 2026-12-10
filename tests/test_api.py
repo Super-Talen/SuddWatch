@@ -84,7 +84,12 @@ def test_explain_traces_the_served_decision():
         assert 0 <= steps["model score"] <= 1 and steps["decision"] == e["alert"]
         assert len(e["drivers"]) >= 4 and set(e["inputs"]) == set(INPUTS)
     h = client.get("/history/SS0302").json()
-    assert len(h["rows"]) == 295 and h["columns"][0] == "issue_date"
+    n_windows = pd.read_csv("api/county_history.csv", usecols=["issue_date"])["issue_date"].nunique()
+    assert len(h["rows"]) == n_windows >= 295 and h["columns"][0] == "issue_date"
+    # the newest point of the history is the forecast the site serves now
+    last = dict(zip(h["columns"], h["rows"][-1]))
+    assert last["issue_date"] == str(latest["issue_date"].iloc[0])
+    assert abs(last["p_forecast"] - client.get("/forecast/latest/SS0302").json()["probability"]) < 1e-4
     assert client.get("/history/SS0302?fmt=csv").headers["content-type"].startswith("text/csv")
     assert client.get("/explain/SS9999").status_code == 404
 

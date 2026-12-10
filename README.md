@@ -193,3 +193,22 @@ The script header explains the student-subscription workarounds: an allowed regi
 .venv\Scripts\python -m src.features_v2 && .venv\Scripts\python -m src.train_model && .venv\Scripts\python -m src.export_latest
 .venv\Scripts\python -m pytest tests
 ```
+
+**Refresh the website to the latest satellite data** (no retraining; the study panel, model and every reported metric stay as they are)
+
+```bash
+.venv\Scripts\python -m src.gee_extract live      # new Sentinel-1 windows + final CHIRPS up to what Earth Engine holds
+.venv\Scripts\python -m src.chirps_prelim fetch   # CHIRPS preliminary for the days final CHIRPS does not cover yet
+.venv\Scripts\python -m src.chirps_prelim check   # measures preliminary vs final rainfall on the last month both exist
+.venv\Scripts\python -m src.build_panel --live && .venv\Scripts\python -m src.features_v2 --live   # -> data/live/
+.venv\Scripts\python -m src.export_latest && .venv\Scripts\python -m pytest tests
+powershell -ExecutionPolicy Bypass -File deploy\azure_deploy.ps1 -Tag <next version>
+```
+
+Final CHIRPS rainfall reaches Earth Engine about six weeks after each month ends, while Sentinel-1 arrives within days.
+So the newest issue date uses CHIRPS *preliminary* rainfall (same algorithm, fewer station reports, published two days
+after each day) for the days final CHIRPS does not cover yet. Rows issued after the study period are labelled
+`split = "live"` and are never used for training or evaluation; re-running `src.build_panel` without `--live` still
+rebuilds the study panel byte for byte. The prior-shift step uses the national flood rate known on the newest issue
+date (`src.train_model.known_prevalence`, which reproduces the rate stored in the model on the study panel);
+`api/live_status.json` records the radar window, the rainfall sources and that rate, and the website shows them.

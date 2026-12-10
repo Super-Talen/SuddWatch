@@ -1,0 +1,19 @@
+{
+  "issue_date": "2026-12-03",
+  "radar_window": {
+    "start": "2026-11-22",
+    "end": "2026-12-03",
+    "sentinel1_scenes": 83
+  },
+  "rainfall": {
+    "chirps_final_until": "2026-10-31",
+    "chirps_preliminary": {
+      "from": "2026-11-01",
+      "to": "2026-12-03"
+    }
+  },
+  "recent_known_flood_rate": 0.40146,
+  "recent_known_flood_rate_at_training": 0.382997,
+  "study_period_ends": "2026-08-31",
+  "exported": "2026-12-10"
+}

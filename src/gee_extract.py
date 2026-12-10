@@ -10,7 +10,8 @@ Pulls three county-level raw tables for South Sudan's 79 counties (COD-AB admin2
 Everything is reduced to county level server-side, so only small CSVs are downloaded.
 Each chunk is cached under data/raw/gee/, so re-running only fetches what is missing.
 
-Usage:  .venv\\Scripts\\python.exe -m src.gee_extract [s1|chirps|static|all]
+Usage:  .venv\\Scripts\\python.exe -m src.gee_extract [s1|chirps|static|all|live]
+        live: extend Sentinel-1 and CHIRPS past the study period for the website (see run_live)
 Requires: earthengine authenticate + a registered Cloud project (default: suddwatch-2026).
 """
 import json
@@ -101,10 +102,10 @@ def s1_window(counties, start):
     return out, "fetched"
 
 
-def run_s1():
+def run_s1(s1_end=S1_END):
     counties = counties_fc()
     starts, d = [], S1_START
-    while d + timedelta(days=WINDOW_DAYS - 1) <= S1_END:
+    while d + timedelta(days=WINDOW_DAYS - 1) <= s1_end:
         starts.append(d)
         d += timedelta(days=WINDOW_DAYS)
     print(f"Sentinel-1: {len(starts)} windows x 79 counties", flush=True)
@@ -163,11 +164,11 @@ def run_s1_vh():
 
 
 # ---------------------------------------------------------------- CHIRPS
-def chirps_year(counties, y):
+def chirps_year(counties, y, chirps_end=CHIRPS_END, refresh=False):
     out = OUT / "chirps" / f"chirps_{y}.csv"
-    if out.exists():
+    if out.exists() and not refresh:
         return out, "cached"
-    end = min(date(y + 1, 1, 1), CHIRPS_END + timedelta(days=1))
+    end = min(date(y + 1, 1, 1), chirps_end + timedelta(days=1))
     col = ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY").filterDate(f"{y}-01-01", str(end)).select("precipitation")
     # stack every day of the year as a band -> a single reduceRegions call per year
     names = col.aggregate_array("system:index")
@@ -185,14 +186,31 @@ def chirps_year(counties, y):
     return out, "fetched"
 
 
-def run_chirps():
+def run_chirps(chirps_end=CHIRPS_END, refresh_years=()):
     counties = counties_fc()
-    years = list(range(CHIRPS_START.year, CHIRPS_END.year + 1))
+    years = list(range(CHIRPS_START.year, chirps_end.year + 1))
     print(f"CHIRPS: {len(years)} years x 79 counties (daily)", flush=True)
-    _run_parallel(lambda y: chirps_year(counties, y), years, "CHIRPS")
+    _run_parallel(lambda y: chirps_year(counties, y, chirps_end, y in refresh_years), years, "CHIRPS")
     df = pd.concat([pd.read_csv(p) for p in sorted((OUT / "chirps").glob("chirps_*.csv"))])
     df.to_csv(OUT / "chirps_daily_by_county.csv", index=False)
     print("wrote", OUT / "chirps_daily_by_county.csv", df.shape, flush=True)
+
+
+# ---------------------------------------------------------------- live refresh (website only)
+S1_INGEST_LAG_DAYS = 3   # Sentinel-1 scenes can reach Earth Engine a few days late; skip windows that ended recently
+
+
+def run_live():
+    """Extend the data past the study period for the live website: every Sentinel-1 window that ended at least
+    S1_INGEST_LAG_DAYS ago, and final CHIRPS up to the last day Earth Engine holds. The study tables keep their
+    fixed end dates (src/build_panel.py cuts them back), so the evaluation does not change.
+    Days not yet in final CHIRPS are filled from CHIRPS preliminary by src/chirps_prelim.py."""
+    s1_end = date.today() - timedelta(days=S1_INGEST_LAG_DAYS)
+    col = ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY").filterDate(str(CHIRPS_END), str(date.today()))
+    chirps_last = date.fromisoformat(ee.Date(col.aggregate_max("system:time_start")).format("YYYY-MM-dd").getInfo())
+    print(f"live: Sentinel-1 windows ending by {s1_end}; final CHIRPS in Earth Engine up to {chirps_last}", flush=True)
+    run_chirps(chirps_last, refresh_years={chirps_last.year})
+    run_s1(s1_end)
 
 
 # ---------------------------------------------------------------- Static terrain
@@ -254,3 +272,5 @@ if __name__ == "__main__":
         run_s1_vh()
     if what in ("s1", "all"):
         run_s1()
+    if what == "live":
+        run_live()

@@ -35,6 +35,11 @@ PIPE, PLATT = bundle["pipeline"], bundle["platt"]
 THRESHOLD = bundle["threshold_dynamic"]
 INPUTS = bundle["input_columns"]
 latest = pd.read_csv(LATEST_PATH)
+STATUS_PATH = ROOT / "api/live_status.json"
+# what the latest forecast is built from + the national flood rate known on its issue date (src/export_latest.py);
+# without it, the rate stored in the model at training time is used
+LIVE_STATUS = json.loads(STATUS_PATH.read_text()) if STATUS_PATH.exists() else {}
+PI_LATEST = float(LIVE_STATUS.get("recent_known_flood_rate", bundle["pi_latest_known"]))
 history = pd.read_csv(ROOT / "api/county_history.csv")
 _train_hist = history[history["split"] == "train"]
 REF_WATER = _train_hist.groupby(["adm2_pcode", "month"])["water_frac"].median()     # "normal" for county x month
@@ -72,7 +77,7 @@ def score(df: pd.DataFrame, known_prevalence: Optional[float] = None, detail: bo
     X = df.reindex(columns=INPUTS)
     p_raw = PIPE.predict_proba(X)[:, 1]
     p_cal = PLATT(p_raw)
-    pi = bundle["pi_latest_known"] if known_prevalence is None else known_prevalence
+    pi = PI_LATEST if known_prevalence is None else known_prevalence
     p = prior_shift(p_cal, PLATT.base_prior, float(np.clip(pi, 0.02, 0.98)))
     out = pd.DataFrame({"probability": np.round(p, 4), "alert": p >= THRESHOLD}, index=df.index)
     if detail:
@@ -130,7 +135,8 @@ def health():
 def model_card():
     return {"target": "county surface-water fraction in window w+2 exceeds the county's training-period P75 (floor 1 km2)",
             "horizon": bundle["horizon"], "trained_on": bundle["trained_on"], "created": bundle["created"],
-            "decision_threshold": THRESHOLD, "recent_known_flood_rate": round(bundle["pi_latest_known"], 4),
+            "decision_threshold": THRESHOLD, "recent_known_flood_rate": round(PI_LATEST, 4),
+            "recent_known_flood_rate_at_training": round(bundle["pi_latest_known"], 4), "latest_data": LIVE_STATUS or None,
             "calibration_base_rate": round(PLATT.base_prior, 4), "uses_vh_feature": bundle["uses_vh"],
             "test_metrics": bundle["metrics"]["test"], "validation_metrics": bundle["metrics"]["validation"],
             "versions": bundle["versions"], "input_columns": INPUTS}
@@ -151,7 +157,7 @@ def forecast_latest(state: Optional[str] = Query(None, description="Filter by st
         raise HTTPException(404, f"No counties for state '{state}'. See /counties.")
     recs = as_records(df)
     return {**window(latest["issue_date"].iloc[0]), "counties_on_alert": int(sum(r["alert"] for r in recs)),
-            "forecasts": recs[:top] if top else recs}
+            "latest_data": LIVE_STATUS or None, "forecasts": recs[:top] if top else recs}
 
 
 @app.get("/forecast/latest/{county_pcode}", tags=["forecast"])
@@ -199,7 +205,7 @@ def county_history(county_pcode: str, fmt: str = Query("json", pattern="^(json|c
 
 def _p_dyn(X: pd.DataFrame) -> float:
     p = PLATT(PIPE.predict_proba(X.reindex(columns=INPUTS))[:, 1])
-    return float(prior_shift(p, PLATT.base_prior, float(np.clip(bundle["pi_latest_known"], 0.02, 0.98)))[0])
+    return float(prior_shift(p, PLATT.base_prior, float(np.clip(PI_LATEST, 0.02, 0.98)))[0])
 
 
 @app.get("/explain/{county_pcode}", tags=["explain"])
@@ -215,7 +221,7 @@ def explain(county_pcode: str):
     derived = PIPE[:6].transform(X).iloc[0]                       # imputation, delta, anomaly, ratio, clipping
     p_raw = float(PIPE.predict_proba(X)[:, 1][0])
     p_cal = float(PLATT([p_raw])[0])
-    pi_new = float(np.clip(bundle["pi_latest_known"], 0.02, 0.98))
+    pi_new = float(np.clip(PI_LATEST, 0.02, 0.98))
     p_dyn = float(prior_shift(np.array([p_cal]), PLATT.base_prior, pi_new)[0])
 
     w_norm = REF_WATER.get((pc, month), np.nan)
@@ -310,7 +316,7 @@ class PredictRequest(BaseModel):
 def predict(req: PredictRequest):
     df = pd.DataFrame([r.model_dump() for r in req.rows]).astype({c: float for c in INPUTS if c not in ("adm2_pcode", "adm1_name", "month")})
     s = score(df, req.known_prevalence, detail=True)
-    pi = bundle["pi_latest_known"] if req.known_prevalence is None else req.known_prevalence
+    pi = PI_LATEST if req.known_prevalence is None else req.known_prevalence
     return {"threshold": THRESHOLD,
             "flood_rates": {"when_calibrated": round(PLATT.base_prior, 4), "used_for_adjustment": round(float(np.clip(pi, 0.02, 0.98)), 4)},
             "predictions": [{"county_pcode": c, "model_score": float(m), "calibrated_probability": float(k),

@@ -11,8 +11,15 @@ Target (Y)  : 1 if the county's surface-water fraction in window w+2 (13-24 days
 Missing     : water fraction is set to NaN when < MIN_OBS_FRAC of the county was imaged in a
               window (Sentinel-1 acquisition-plan gaps, 2022-2025). Y is NaN if w+2 is unobserved.
 
-Usage: .venv\\Scripts\\python.exe -m src.build_panel
+Usage: .venv\\Scripts\\python.exe -m src.build_panel           # the study panel (fixed end dates, below)
+       .venv\\Scripts\\python.exe -m src.build_panel --live    # the same panel extended to the newest data,
+                                                              # for the website only -> data/live/
+Live mode: every Sentinel-1 window in the raw extract, final CHIRPS plus CHIRPS preliminary for the days final
+CHIRPS does not cover yet (src/chirps_prelim.py), issue dates up to the last day with rainfall. Rows issued after
+ISSUE_LAST get split = "live", so no study step (training, validation, test) ever uses them. The county
+thresholds are the study's own (training windows only), so they are identical in both modes.
 """
+import sys
 from pathlib import Path
 
 import geopandas as gpd
@@ -31,7 +38,19 @@ FLOOR_KM2 = 1.0             # threshold floor: smallest meaningful water area
 TRAIN_END = "2024-01-01"    # issue windows before this date are training data
 VAL_END = "2025-07-01"      # [TRAIN_END, VAL_END) validation; [VAL_END, ...) test
 ISSUE_LAST = "2026-08-31"   # CHIRPS availability limits the last issue date
+S1_LAST = "2026-09-30"      # last Sentinel-1 day of the study extract (labels of the last issue dates need w+2)
 CLIM_YEARS = (2001, 2016)   # rainfall climatology baseline, strictly before the study period
+LIVE = ROOT / "data/live"
+LIVE_OUT = LIVE / "panel_live_unprocessed.csv"
+PRELIM = GEE / "chirps_prelim_daily_by_county.csv"
+
+
+def load_rain(live: bool) -> pd.DataFrame:
+    ch = pd.read_csv(GEE / "chirps_daily_by_county.csv", parse_dates=["date"])
+    if live and PRELIM.exists():
+        pre = pd.read_csv(PRELIM, parse_dates=["date"])
+        ch = pd.concat([ch, pre[pre["date"] > ch["date"].max()]], ignore_index=True)
+    return ch
 
 
 def load_counties():
@@ -40,10 +59,9 @@ def load_counties():
         columns={"area_sqkm": "county_area_km2"})
 
 
-def rainfall_features(issue_dates: pd.DataFrame) -> pd.DataFrame:
+def rainfall_features(issue_dates: pd.DataFrame, ch: pd.DataFrame) -> pd.DataFrame:
     """Rain sums over the 12/36/90 days ending on (and including) the issue date + 90-day anomaly."""
-    ch = pd.read_csv(GEE / "chirps_daily_by_county.csv", parse_dates=["date"])
-    ch = ch.sort_values(["adm2_pcode", "date"])
+    ch = ch.sort_values(["adm2_pcode", "date"]).copy()
     g = ch.groupby("adm2_pcode")["precip_mm"]
     for n in (12, 36, 90):
         ch[f"rain_{n}d_mm"] = g.transform(lambda s: s.rolling(n, min_periods=n).sum())
@@ -58,8 +76,12 @@ def rainfall_features(issue_dates: pd.DataFrame) -> pd.DataFrame:
                              on=["adm2_pcode", "issue_date"], how="left")
 
 
-def build():
+def build(live: bool = False):
     s1 = pd.read_csv(GEE / "s1_water_by_county_window.csv", parse_dates=["window_start", "window_end"])
+    if not live:      # the raw extract may run past the study period (src/gee_extract.py live); cut it back
+        s1 = s1[s1["window_end"] <= S1_LAST]
+    rain = load_rain(live)
+    issue_last = rain["date"].max() if live else pd.Timestamp(ISSUE_LAST)
     counties = load_counties()
     df = s1.merge(counties, on="adm2_pcode", how="left").sort_values(["adm2_pcode", "window_start"])
 
@@ -75,8 +97,8 @@ def build():
     df["target_water_frac"] = g.shift(-HORIZON)          # used to define Y only, never a feature
 
     # --- split labels (temporal) ---
-    df["split"] = np.select([df["window_start"] < TRAIN_END, df["window_start"] < VAL_END],
-                            ["train", "validation"], "test")
+    df["split"] = np.select([df["window_start"] < TRAIN_END, df["window_start"] < VAL_END,
+                             df["window_end"] <= ISSUE_LAST], ["train", "validation", "test"], "live")
 
     # --- county-specific threshold from TRAINING windows only (no look-ahead) ---
     tr = df[df["split"] == "train"]
@@ -91,8 +113,8 @@ def build():
 
     # --- rainfall up to the issue date ---
     df["issue_date"] = df["window_end"]
-    df = df[df["issue_date"] <= ISSUE_LAST]
-    df = rainfall_features(df)
+    df = df[df["issue_date"] <= issue_last]
+    df = rainfall_features(df, rain)
 
     # --- static terrain / hydrology ---
     st = pd.read_csv(GEE / "static_terrain_by_county.csv").rename(columns={
@@ -109,6 +131,11 @@ def build():
             "hand_lt5m_frac", "twi_mean", "perm_water_frac", "jrc_water_occurrence_pct",
             "month", "y_flood_2_4wk"]
     panel = df[cols].sort_values(["issue_date", "adm2_pcode"]).reset_index(drop=True)
+    if live:
+        LIVE.mkdir(exist_ok=True)
+        panel.to_csv(LIVE_OUT, index=False)
+        print("wrote", LIVE_OUT, panel.shape, "last issue date", panel["issue_date"].max().date())
+        return panel
     panel.to_csv(OUT, index=False)
     thr.reset_index().merge(counties[["adm2_pcode", "adm2_name"]], on="adm2_pcode").to_csv(
         RAW / "county_thresholds_train_only.csv", index=False)
@@ -117,4 +144,4 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    build(live="--live" in sys.argv)

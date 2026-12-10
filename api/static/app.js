@@ -30,8 +30,12 @@
     $("t-top").textContent = pct(top.probability);
     $("t-top-label").textContent = `highest risk: ${top.county}`;
     $("t-window").textContent = fmtRange(fc.forecast_window_start, fc.forecast_window_end);
-    $("hero-lede").textContent = `Forecast issued ${fmtDate(fc.issue_date, { year: "numeric" })} from the latest satellite pass. ` +
-      `It covers ${fmtDate(fc.forecast_window_start)} to ${fmtDate(fc.forecast_window_end, { year: "numeric" })}, 13 to 24 days ahead.`;
+    const src = fc.latest_data;
+    const radar = src ? ` (radar images taken ${fmtRange(src.radar_window.start, src.radar_window.end)})` : "";
+    const pre = src && src.rainfall.chirps_preliminary;
+    const rain = pre ? ` Rainfall since ${fmtDate(pre.from)} is CHIRPS preliminary data, replaced when the final version is published.` : "";
+    $("hero-lede").textContent = `Forecast issued ${fmtDate(fc.issue_date, { year: "numeric" })} from the latest satellite pass${radar}. ` +
+      `It covers ${fmtDate(fc.forecast_window_start)} to ${fmtDate(fc.forecast_window_end, { year: "numeric" })}, 13 to 24 days ahead.` + rain;
     $("f-window").textContent = `${fmtDate(fc.forecast_window_start)} and ${fmtDate(fc.forecast_window_end, { year: "numeric" })}`;
   }
 

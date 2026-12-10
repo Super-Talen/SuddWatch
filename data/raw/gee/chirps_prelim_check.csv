@@ -1,0 +1,3 @@
+comparison,days,first_day,last_day,daily_mean_abs_diff_mm,daily_corr,period_total_mean_abs_diff_mm,period_total_bias_mm,period_total_mean_mm
+local method on final files vs Earth Engine (method error),31,2026-10-01,2026-10-31,0.021,1.0,0.17,-0.03,96.5
+"preliminary vs final, Earth Engine (what the live site risks)",31,2026-10-01,2026-10-31,0.311,0.992,9.62,-9.62,96.5

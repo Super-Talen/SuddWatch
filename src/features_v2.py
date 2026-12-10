@@ -17,8 +17,10 @@ per county in time order, columns that use ONLY information available at each is
 Nothing here is fitted, so it cannot leak across the train/validation/test split. Fitted steps
 (seasonal medians, scalers, thresholds) live in the scikit-learn pipeline and use X_train only.
 
-Usage: .venv\\Scripts\\python.exe -m src.features_v2
+Usage: .venv\\Scripts\\python.exe -m src.features_v2           # study panel
+       .venv\\Scripts\\python.exe -m src.features_v2 --live    # data/live/ panel for the website (src/build_panel.py --live)
 """
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +31,8 @@ PANEL = ROOT / "data/raw/suddwatch_panel_unprocessed.csv"
 VH = ROOT / "data/raw/gee/s1_vh26_by_county_window.csv"
 THR = ROOT / "data/raw/county_thresholds_train_only.csv"
 OUT = ROOT / "data/processed/panel_v2_features.csv"
+LIVE_PANEL = ROOT / "data/live/panel_live_unprocessed.csv"
+LIVE_OUT = ROOT / "data/live/panel_live_features.csv"
 
 ROLL_WINDOWS = 30        # 30 x 12 days = 360 days, the "12-month" baseline the feedback asks for
 ROLL_MIN_OBS = 8         # at least ~3 months of real observations inside the year
@@ -75,14 +79,15 @@ def add_causal_features(panel: pd.DataFrame) -> pd.DataFrame:
     return d.sort_values(["issue_date", "adm2_pcode"]).reset_index(drop=True)
 
 
-def main():
-    panel = pd.read_csv(PANEL, parse_dates=["window_start", "issue_date"])
+def main(live: bool = False):
+    src, dst = (LIVE_PANEL, LIVE_OUT) if live else (PANEL, OUT)
+    panel = pd.read_csv(src, parse_dates=["window_start", "issue_date"])
     out = add_causal_features(panel)
-    out.to_csv(OUT, index=False)
+    out.to_csv(dst, index=False)
     new = [c for c in out.columns if c not in panel.columns]
-    print(f"wrote {OUT.relative_to(ROOT)} {out.shape}; new columns: {new}")
+    print(f"wrote {dst.relative_to(ROOT)} {out.shape}; new columns: {new}")
     print(out[new].isna().mean().mul(100).round(2).rename("missing_%").to_string())
 
 
 if __name__ == "__main__":
-    main()
+    main(live="--live" in sys.argv)
