@@ -7,7 +7,7 @@ api/county_history.csv   every county's time series from 2017, for the "Why this
                          later, and the model's own forecast made at that time. Study period: out-of-sample scores from
                          phase3_modeling/results/predictions.csv (training years by expanding-window models, validation
                          by the train-only model, test by the final model). After the study period ("live" rows): the
-                         served model's forecast, adjusted to the flood rate known on that date, as the site issued it.
+                         served model's forecast from the data available on that date, adjusted to the flood rate known then.
 api/live_status.json     what the latest forecast is built from (radar window, rainfall source) and the recent
                          national flood rate known on the issue date, which the API uses for the prior-shift step.
 
